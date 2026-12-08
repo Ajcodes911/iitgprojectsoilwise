@@ -56,4 +56,4 @@ Soilwise helps farmers record farm plots and soil test readings, explore ranked 
 When exploring without signing in (or when choosing **Local Demo Mode** from the sign-in screen or **Explore a sample recommendation** on the landing page):
 - Soilwise clearly displays a **Demo Mode** notice on every workspace screen.
 - Seeded illustrative farms and assessments are loaded and persisted strictly in the browser's `localStorage` (`soilwise_demo_workspace_v1`).
-- Demo mode never claims that records were saved to Supabase until you sign in and back them up.
+- Demo mode never claims that records were saved to Supabase until you sign in and back them up..
