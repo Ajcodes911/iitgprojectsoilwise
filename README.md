@@ -8,7 +8,7 @@ Soilwise helps farmers record farm plots and soil test readings, explore ranked 
 
 - **Frontend:** React 19, TypeScript, Tailwind CSS v4, Lucide icons
 - **Backend API:** Express (`server.ts`) with Zod validation and sliding-window rate limiting on `/api/*`
-- **Database & Auth:** Firebase Authentication (Google Sign-In) + Cloud Firestore (`firestore.rules` owner-scoped security rules)
+- **Database & Auth:** Supabase Authentication + Supabase Postgres
 - **Validation & Testing:** Zod schemas + Node built-in test runner (`tsx --test`)
 
 ## Local Setup
@@ -56,4 +56,4 @@ Soilwise helps farmers record farm plots and soil test readings, explore ranked 
 When exploring without signing in (or when choosing **Local Demo Mode** from the sign-in screen or **Explore a sample recommendation** on the landing page):
 - Soilwise clearly displays a **Demo Mode** notice on every workspace screen.
 - Seeded illustrative farms and assessments are loaded and persisted strictly in the browser's `localStorage` (`soilwise_demo_workspace_v1`).
-- Demo mode never claims that records were saved to Firebase until you sign in and back them up.
+- Demo mode never claims that records were saved to Supabase until you sign in and back them up.
