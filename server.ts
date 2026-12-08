@@ -999,8 +999,20 @@ Return ONLY a single valid JSON object (no prose outside JSON) matching these ex
     texts: z.array(z.string().max(1000)).min(1).max(100),
   });
 
-  // In-memory translation cache to avoid redundant Gemini requests for repeated UI strings
+  // High-performance in-memory translation cache (bounded FIFO/LRU eviction)
   const serverTranslationCache = new Map<string, string>();
+  const MAX_SERVER_CACHE_ENTRIES = 8000;
+
+  function storeInServerCache(langCode: string, text: string, translation: string): void {
+    const key = `${langCode}::${text}`;
+    if (serverTranslationCache.has(key)) {
+      serverTranslationCache.delete(key);
+    } else if (serverTranslationCache.size >= MAX_SERVER_CACHE_ENTRIES) {
+      const oldestKey = serverTranslationCache.keys().next().value;
+      if (oldestKey) serverTranslationCache.delete(oldestKey);
+    }
+    serverTranslationCache.set(key, translation);
+  }
 
   // Server-side website translation endpoint using Gemini (never exposes API key to client)
   app.post('/api/translate', async (req: Request, res: Response) => {
@@ -1051,85 +1063,104 @@ Return ONLY a single valid JSON object (no prose outside JSON) matching these ex
         },
       });
 
-      const runWithModel = async (
-        modelName: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite',
-        items: Array<{ origIndex: number; text: string }>,
+      // Helper to translate a compact sub-batch using gemini-3.1-flash-lite with fallback
+      const translateSubBatch = async (
+        subBatch: Array<{ origIndex: number; text: string }>,
       ): Promise<string[]> => {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: JSON.stringify({
-            targetLanguageCode,
-            targetLanguageName,
-            stringsToTranslate: items.map((item, idx) => ({ idx, text: item.text })),
-          }),
-          config: {
-            ...(modelName === 'gemini-4-hydrogen'
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : {}),
-            systemInstruction:
-              `You translate agricultural, soil science, and web interface strings accurately into ${targetLanguageName} (${targetLanguageCode}) for rural farmers in clear, everyday, respectful native phrasing. Return one translation per item matching the exact order and idx. Keep numbers, measurements (kg/ha, ppm, mm, °C, pH, m), coordinates, and the brand name "Soilwise" intact.`,
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                translations: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      idx: { type: Type.INTEGER },
-                      translation: { type: Type.STRING },
-                    },
-                    required: ['idx', 'translation'],
+        const subTexts = subBatch.map((item) => item.text);
+
+        const callModel = async (
+          modelName: 'gemini-3.1-flash-lite' | 'gemini-4-hydrogen',
+        ): Promise<string[]> => {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: JSON.stringify({
+              targetLanguageCode,
+              targetLanguageName,
+              textsToTranslate: subTexts,
+            }),
+            config: {
+              ...(modelName === 'gemini-4-hydrogen'
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
+              systemInstruction:
+                `You are a high-speed, accurate translator specializing in agriculture, soil science, climate, and web applications. Translate the input string array into natural, respectful, everyday ${targetLanguageName} (${targetLanguageCode}) for rural farmers. Return a JSON object with "translations" as an array of translated strings in the exact same order and length as the input array. Preserve numbers, measurements (kg/ha, ppm, lb/acre, mm, °C, pH, m), coordinates, and the brand name "Soilwise" intact.`,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  translations: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: 'Translated strings in exact corresponding order to the input array',
                   },
                 },
+                required: ['translations'],
               },
-              required: ['translations'],
             },
-          },
-        });
+          });
 
-        let rawJson = (response.text ?? '{}').trim();
-        if (rawJson.startsWith('```')) {
-          rawJson = rawJson.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-        }
-        const firstBrace = rawJson.indexOf('{');
-        const lastBrace = rawJson.lastIndexOf('}');
-        if (firstBrace >= 0 && lastBrace > firstBrace) {
-          rawJson = rawJson.slice(firstBrace, lastBrace + 1);
-        }
+          let rawJson = (response.text ?? '{}').trim();
+          if (rawJson.startsWith('```')) {
+            rawJson = rawJson.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+          }
+          const firstBrace = rawJson.indexOf('{');
+          const lastBrace = rawJson.lastIndexOf('}');
+          if (firstBrace >= 0 && lastBrace > firstBrace) {
+            rawJson = rawJson.slice(firstBrace, lastBrace + 1);
+          }
 
-        const parsedOut = JSON.parse(rawJson) as {
-          translations?: Array<{ idx: number; translation: string }>;
+          const parsedOut = JSON.parse(rawJson) as {
+            translations?: string[];
+          };
+          if (!Array.isArray(parsedOut.translations)) {
+            throw new Error('Malformed translations array from model.');
+          }
+
+          return subBatch.map((item, idx) => {
+            const tr = parsedOut.translations?.[idx]?.trim();
+            return tr && tr.length > 0 ? tr : item.text;
+          });
         };
-        if (!Array.isArray(parsedOut.translations)) {
-          throw new Error('Malformed translation array from model.');
-        }
 
-        return items.map((item, i) => {
-          const match = parsedOut.translations?.find((entry) => entry.idx === i);
-          return match?.translation?.trim() || item.text;
-        });
+        try {
+          return await callModel('gemini-3.1-flash-lite');
+        } catch (liteErr) {
+          console.warn(
+            'Flash-Lite sub-batch translation retry with gemini-4-hydrogen:',
+            liteErr instanceof Error ? liteErr.message.slice(0, 140) : String(liteErr),
+          );
+          try {
+            return await callModel('gemini-4-hydrogen');
+          } catch (fallbackErr) {
+            console.error(
+              'Both models failed on sub-batch; retaining source text:',
+              fallbackErr instanceof Error ? fallbackErr.message.slice(0, 140) : String(fallbackErr),
+            );
+            return subTexts;
+          }
+        }
       };
 
-      let translatedUncached: string[];
-      try {
-        translatedUncached = await runWithModel('gemini-3.1-flash-lite', uncachedEntries);
-      } catch (primaryErr) {
-        console.warn(
-          'Primary translation model fallback triggered:',
-          primaryErr instanceof Error ? primaryErr.message.slice(0, 160) : String(primaryErr),
-        );
-        translatedUncached = await runWithModel('gemini-4-hydrogen', uncachedEntries);
+      // Split uncached entries into parallel sub-batches of 20-25 items to run concurrently
+      const SUB_BATCH_SIZE = 25;
+      const subBatches: Array<Array<{ origIndex: number; text: string }>> = [];
+      for (let i = 0; i < uncachedEntries.length; i += SUB_BATCH_SIZE) {
+        subBatches.push(uncachedEntries.slice(i, i + SUB_BATCH_SIZE));
       }
 
-      uncachedEntries.forEach((entry, i) => {
-        const tr = translatedUncached[i] || entry.text;
-        finalResults[entry.origIndex] = tr;
-        if (serverTranslationCache.size > 3000) {
-          serverTranslationCache.clear();
-        }
-        serverTranslationCache.set(`${targetLanguageCode}::${entry.text}`, tr);
+      const batchResults = await Promise.all(
+        subBatches.map((batch) => translateSubBatch(batch)),
+      );
+
+      // Populate finalResults and persist to server cache
+      subBatches.forEach((batch, bIdx) => {
+        const batchTranslations = batchResults[bIdx] || [];
+        batch.forEach((entry, eIdx) => {
+          const tr = batchTranslations[eIdx] || entry.text;
+          finalResults[entry.origIndex] = tr;
+          storeInServerCache(targetLanguageCode, entry.text, tr);
+        });
       });
 
       res.json({ translations: finalResults });

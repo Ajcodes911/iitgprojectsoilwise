@@ -19,8 +19,20 @@ test('lookupStaticTranslation resolves instant phrasebook entries across languag
     'मिट्टी जांच शुरू करें',
   );
   assert.equal(
+    lookupStaticTranslation('hi', 'Saved plots'),
+    'सहेजे गए खेत',
+  );
+  assert.equal(
+    lookupStaticTranslation('mr', 'Sign out'),
+    'साइन आउट',
+  );
+  assert.equal(
     lookupStaticTranslation('kn', 'Dashboard'),
     'ಡ್ಯಾಶ್‌ಬೋರ್ಡ್',
+  );
+  assert.equal(
+    lookupStaticTranslation('ta', 'Vegetable'),
+    'காய்கறி',
   );
   assert.equal(lookupStaticTranslation('hi', 'Unseen dynamic crop explanation'), undefined);
 });

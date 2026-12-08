@@ -999,7 +999,7 @@ export function generateRecommendation(
       ? 10
       : geoContext
         ? 12
-        : Math.min(15, scoredItems.length);
+        : Math.min(30, scoredItems.length);
   let selectedItems = scoredItems.slice(0, maxLimit);
   if (produceFocus === 'all' && scoredItems.length > maxLimit && maxLimit >= 8) {
     const topSix = scoredItems.slice(0, 6);

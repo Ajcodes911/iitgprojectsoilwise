@@ -183,8 +183,8 @@ export function TranslationProvider({ children }: { children: React.ReactNode })
     const langInfo = findLanguageByCode(targetLang);
     const langCache = cacheRef.current[targetLang] || {};
     const missingSet = new Set<string>();
-    const nodesToUpdate: Array<{ node: Text; rec: TextRecord; trimmed: string }> = [];
-    const placeholdersToUpdate: Array<{ el: HTMLElement; original: string; trimmed: string }> = [];
+    const nodeLookup = new Map<string, Array<{ node: Text; rec: TextRecord }>>();
+    const placeholderLookup = new Map<string, HTMLElement[]>();
 
     isMutatingDomRef.current = true;
     try {
@@ -219,7 +219,13 @@ export function TranslationProvider({ children }: { children: React.ReactNode })
             rec.applied = nextVal;
           }
         } else {
-          nodesToUpdate.push({ node: textNode, rec, trimmed });
+          let list = nodeLookup.get(trimmed);
+          if (!list) {
+            list = [];
+            nodeLookup.set(trimmed, list);
+          }
+          list.push({ node: textNode, rec });
+
           if (!inFlightKeysRef.current.has(`${targetLang}::${trimmed}`)) {
             missingSet.add(trimmed);
           }
@@ -243,7 +249,13 @@ export function TranslationProvider({ children }: { children: React.ReactNode })
         if (cachedOrStatic) {
           el.setAttribute('placeholder', cachedOrStatic);
         } else {
-          placeholdersToUpdate.push({ el, original: orig, trimmed });
+          let pList = placeholderLookup.get(trimmed);
+          if (!pList) {
+            pList = [];
+            placeholderLookup.set(trimmed, pList);
+          }
+          pList.push(el);
+
           if (!inFlightKeysRef.current.has(`${targetLang}::${trimmed}`)) {
             missingSet.add(trimmed);
           }
@@ -265,55 +277,22 @@ export function TranslationProvider({ children }: { children: React.ReactNode })
       inFlightKeysRef.current.add(`${targetLang}::${text}`);
     }
 
-    // Batch translate up to 90 uncached strings in one request to minimize API calls
-    const CHUNK_SIZE = 90;
-    try {
-      for (let i = 0; i < missingList.length; i += CHUNK_SIZE) {
-        if (activeLangRef.current !== targetLang) break;
-        const chunk = missingList.slice(i, i + CHUNK_SIZE);
-
-        const resp = await fetch('/api/translate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            targetLanguageCode: targetLang,
-            targetLanguageName: langInfo.englishName,
-            texts: chunk,
-          }),
-        });
-
-        const data = (await resp.json().catch(() => ({}))) as {
-          translations?: string[];
-          error?: string;
-        };
-
-        if (!resp.ok || !Array.isArray(data.translations)) {
-          setTranslationError(
-            data.error || 'Full-page translation could not complete right now.',
-          );
-          break;
-        }
-
-        if (!cacheRef.current[targetLang]) {
-          cacheRef.current[targetLang] = {};
-        }
+    // Apply each chunk of translations immediately as soon as its request resolves
+    const applyChunkBatch = (chunk: string[], translations: string[]) => {
+      if (activeLangRef.current !== targetLang) return;
+      if (!cacheRef.current[targetLang]) {
+        cacheRef.current[targetLang] = {};
+      }
+      isMutatingDomRef.current = true;
+      try {
         chunk.forEach((src, idx) => {
-          const translated = data.translations?.[idx];
-          if (translated) {
-            cacheRef.current[targetLang][src] = translated;
-          }
-        });
-        persistTranslationCache(cacheRef.current);
-
-        // Apply newly translated strings immediately if still active
-        if (activeLangRef.current === targetLang) {
-          isMutatingDomRef.current = true;
-          try {
-            const latestCache = cacheRef.current[targetLang];
-            for (const item of nodesToUpdate) {
-              if (!item.node.isConnected) continue;
-              const tr = latestCache[item.trimmed];
-              if (tr) {
+          const tr = translations[idx];
+          if (tr && tr.length > 0) {
+            cacheRef.current[targetLang][src] = tr;
+            const nodes = nodeLookup.get(src);
+            if (nodes) {
+              for (const item of nodes) {
+                if (!item.node.isConnected) continue;
                 const nextVal = preserveEdgeWhitespace(item.rec.source, tr);
                 if (item.node.nodeValue !== nextVal) {
                   item.node.nodeValue = nextVal;
@@ -321,18 +300,58 @@ export function TranslationProvider({ children }: { children: React.ReactNode })
                 }
               }
             }
-            for (const ph of placeholdersToUpdate) {
-              if (!ph.el.isConnected) continue;
-              const tr = latestCache[ph.trimmed];
-              if (tr) {
-                ph.el.setAttribute('placeholder', tr);
+            const pls = placeholderLookup.get(src);
+            if (pls) {
+              for (const el of pls) {
+                if (!el.isConnected) continue;
+                el.setAttribute('placeholder', tr);
               }
             }
-          } finally {
-            isMutatingDomRef.current = false;
           }
-        }
+        });
+      } finally {
+        isMutatingDomRef.current = false;
       }
+      persistTranslationCache(cacheRef.current);
+    };
+
+    // Parallelize translation into compact 25-item chunks executed concurrently via Promise.all
+    const CHUNK_SIZE = 25;
+    const chunks: string[][] = [];
+    for (let i = 0; i < missingList.length; i += CHUNK_SIZE) {
+      chunks.push(missingList.slice(i, i + CHUNK_SIZE));
+    }
+
+    try {
+      await Promise.all(
+        chunks.map(async (chunk) => {
+          if (activeLangRef.current !== targetLang) return;
+          try {
+            const resp = await fetch('/api/translate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                targetLanguageCode: targetLang,
+                targetLanguageName: langInfo.englishName,
+                texts: chunk,
+              }),
+            });
+
+            const data = (await resp.json().catch(() => ({}))) as {
+              translations?: string[];
+              error?: string;
+            };
+
+            if (resp.ok && Array.isArray(data.translations)) {
+              applyChunkBatch(chunk, data.translations);
+            } else if (data.error) {
+              setTranslationError(data.error);
+            }
+          } catch {
+            // Silently keep offline phrases active on transient fetch issues
+          }
+        }),
+      );
     } catch {
       setTranslationError(
         'Network error while translating remaining text. Offline phrases remain translated.',
@@ -349,7 +368,7 @@ export function TranslationProvider({ children }: { children: React.ReactNode })
         needsRescanRef.current = false;
         window.setTimeout(() => {
           void applyTranslationsToDom(activeLangRef.current);
-        }, 120);
+        }, 40);
       }
     }
   }, [restoreEnglish]);
@@ -382,7 +401,7 @@ export function TranslationProvider({ children }: { children: React.ReactNode })
       }
       debounceTimerRef.current = window.setTimeout(() => {
         void applyTranslationsToDom(activeLangRef.current);
-      }, 260);
+      }, 60);
     });
 
     observer.observe(document.body, {

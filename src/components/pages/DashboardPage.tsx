@@ -1,26 +1,46 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ArrowRight,
   ClipboardPlus,
-  History,
-  MapPin,
+  LogOut,
   Plus,
+  RefreshCw,
   Sprout,
 } from 'lucide-react';
-import type { FarmProfile, SavedAssessmentBundle, UserProfile } from '../../lib/types';
-import { WorkspaceVisualSummary } from '../ui/BiomeVisuals';
-import { Button, Card, EmptyState, PageHeader, SuitabilityTag } from '../ui/Primitives';
+import type {
+  AreaUnit,
+  FarmProfile,
+  NutrientUnit,
+  SavedAssessmentBundle,
+  UserProfile,
+} from '../../lib/types';
+import type { WorkspaceMode } from '../../lib/dataService';
+import { profileUpdateSchema } from '../../lib/validation';
+import {
+  Button,
+  Card,
+  EmptyState,
+  FormField,
+  InlineAlert,
+  PageHeader,
+  inputBaseClasses,
+} from '../ui/Primitives';
 
 interface DashboardPageProps {
   profile: UserProfile;
   farms: FarmProfile[];
   bundles: SavedAssessmentBundle[];
   hasDraftAssessment: boolean;
+  mode: WorkspaceMode;
   onStartAssessment: (farmId?: string) => void;
   onResumeDraft: () => void;
   onOpenFarms: () => void;
   onOpenResult: (assessmentId: string) => void;
   onOpenHistory: () => void;
+  onSaveProfile: (updates: Partial<UserProfile>) => Promise<void>;
+  onResetDemoData: () => void;
+  onClearDemoData: () => void;
+  onSignOut: () => void;
 }
 
 export function DashboardPage({
@@ -28,15 +48,58 @@ export function DashboardPage({
   farms,
   bundles,
   hasDraftAssessment,
+  mode,
   onStartAssessment,
   onResumeDraft,
   onOpenFarms,
   onOpenResult,
   onOpenHistory,
+  onSaveProfile,
+  onResetDemoData,
+  onClearDemoData,
+  onSignOut,
 }: DashboardPageProps) {
   const firstName = profile.fullName?.split(' ')[0] || 'Farmer';
-  const recentBundles = bundles.slice(0, 4);
   const mappedClimatesCount = farms.filter((f) => Boolean(f.geoContext)).length;
+
+  const [fullName, setFullName] = useState(profile.fullName);
+  const [preferredAreaUnit, setPreferredAreaUnit] = useState<AreaUnit>(
+    profile.preferredAreaUnit,
+  );
+  const [preferredNutrientUnit, setPreferredNutrientUnit] = useState<NutrientUnit>(
+    profile.preferredNutrientUnit,
+  );
+  const [defaultRegion, setDefaultRegion] = useState(profile.defaultRegion);
+  const [saving, setSaving] = useState(false);
+  const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleSaveProfileForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavedMsg(null);
+    setErrorMsg(null);
+
+    const parsed = profileUpdateSchema.safeParse({
+      fullName,
+      preferredAreaUnit,
+      preferredNutrientUnit,
+      defaultRegion,
+    });
+    if (!parsed.success) {
+      setErrorMsg(parsed.error.issues[0]?.message || 'Please check your settings.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSaveProfile(parsed.data);
+      setSavedMsg('Display name and default units updated successfully.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save preferences.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="space-y-8">
@@ -96,14 +159,124 @@ export function DashboardPage({
         </div>
       )}
 
-      {/* Visual Farm & Crop Analytics */}
-      {(farms.length > 0 || bundles.length > 0) && (
-        <WorkspaceVisualSummary
-          farms={farms}
-          bundles={bundles}
-          onOpenResult={onOpenResult}
-        />
-      )}
+      {/* Display Name & Default Units Section on Dashboard */}
+      <Card padding="lg" className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#DED8CB]">
+          <div>
+            <h2 className="font-display text-xl font-semibold text-[#1C241E]">
+              Display name &amp; default units
+            </h2>
+            <p className="text-xs text-[#646F67]">
+              {mode === 'demo'
+                ? 'Local Demo Mode — settings saved in this browser.'
+                : `Signed in (${profile.email || 'authenticated user'})`}
+            </p>
+          </div>
+          <Button variant="secondary" size="sm" onClick={onSignOut}>
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{mode === 'demo' ? 'Exit demo mode' : 'Sign out'}</span>
+          </Button>
+        </div>
+
+        {savedMsg && <InlineAlert tone="success">{savedMsg}</InlineAlert>}
+        {errorMsg && <InlineAlert tone="error">{errorMsg}</InlineAlert>}
+
+        <form onSubmit={handleSaveProfileForm} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <FormField id="dash-pref-name" label="Display name" required>
+              <input
+                id="dash-pref-name"
+                type="text"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className={inputBaseClasses}
+              />
+            </FormField>
+
+            <FormField
+              id="dash-pref-region"
+              label="Default country or region"
+              helper="Pre-fills new farm profiles."
+            >
+              <input
+                id="dash-pref-region"
+                type="text"
+                value={defaultRegion}
+                onChange={(e) => setDefaultRegion(e.target.value)}
+                className={inputBaseClasses}
+                placeholder="e.g. Karnataka, India"
+              />
+            </FormField>
+
+            <FormField id="dash-pref-area-unit" label="Default field area unit">
+              <select
+                id="dash-pref-area-unit"
+                value={preferredAreaUnit}
+                onChange={(e) =>
+                  setPreferredAreaUnit(e.target.value as AreaUnit)
+                }
+                className={inputBaseClasses}
+              >
+                <option value="acres">Acres</option>
+                <option value="hectares">Hectares</option>
+              </select>
+            </FormField>
+
+            <FormField id="dash-pref-nutrient-unit" label="Default soil nutrient unit">
+              <select
+                id="dash-pref-nutrient-unit"
+                value={preferredNutrientUnit}
+                onChange={(e) =>
+                  setPreferredNutrientUnit(e.target.value as NutrientUnit)
+                }
+                className={inputBaseClasses}
+              >
+                <option value="kg/ha">kg/ha</option>
+                <option value="ppm">ppm (mg/kg)</option>
+                <option value="lb/acre">lb/acre</option>
+              </select>
+            </FormField>
+          </div>
+
+          <div className="pt-2 flex justify-end">
+            <Button type="submit" loading={saving}>
+              Save preferences
+            </Button>
+          </div>
+        </form>
+
+        {mode === 'demo' && (
+          <div className="pt-4 border-t border-[#DED8CB] flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-[#48534B]">
+              Demo workspace controls: restore sample plots or clear data.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  onResetDemoData();
+                  setSavedMsg('Sample demo farms and assessments restored.');
+                }}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Restore sample data</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  onClearDemoData();
+                  setSavedMsg('Demo workspace cleared.');
+                }}
+                className="text-[#991B1B] hover:bg-[#FCECEB]"
+              >
+                Clear demo workspace
+              </Button>
+            </div>
+          </div>
+        )}
+      </Card>
 
       {/* Brand New User Empty State */}
       {farms.length === 0 && bundles.length === 0 ? (
@@ -124,183 +297,7 @@ export function DashboardPage({
             </div>
           }
         />
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Saved Farms Section */}
-          <section aria-labelledby="saved-farms-heading" className="lg:col-span-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2
-                id="saved-farms-heading"
-                className="font-display text-xl font-semibold text-[#1C241E]"
-              >
-                Your farms ({farms.length})
-              </h2>
-              <Button variant="ghost" size="sm" onClick={onOpenFarms}>
-                Manage farms
-              </Button>
-            </div>
-
-            {farms.length === 0 ? (
-              <Card padding="md" className="space-y-3">
-                <p className="text-sm text-[#48534B]">
-                  No farm profiles saved yet.
-                </p>
-                <Button size="sm" onClick={onOpenFarms}>
-                  Add a farm
-                </Button>
-              </Card>
-            ) : (
-              <div className="space-y-3">
-                {farms.slice(0, 4).map((farm) => (
-                  <Card key={farm.id} padding="sm" className="space-y-2.5">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <h3 className="font-semibold text-[#1C241E] truncate">
-                          {farm.name}
-                        </h3>
-                        <p className="text-xs text-[#646F67] truncate">
-                          {farm.countryRegion}
-                          {farm.administrativeArea ? ` · ${farm.administrativeArea}` : ''}
-                        </p>
-                      </div>
-                      {farm.areaValue !== null && (
-                        <span className="font-mono-tabular text-xs text-[#48534B] whitespace-nowrap shrink-0">
-                          {farm.areaValue} {farm.areaUnit}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="text-xs text-[#48534B] flex flex-wrap gap-x-2.5 gap-y-1">
-                      {farm.geoContext && (
-                        <>
-                          <span className="font-medium text-[#1B4332]">
-                            {farm.geoContext.biomeLabel}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                        </>
-                      )}
-                      <span>Texture: {farm.soilTexture === 'unknown' ? 'Not set' : farm.soilTexture}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        Water:{' '}
-                        {farm.waterAvailability === 'unknown'
-                          ? 'Not set'
-                          : farm.waterAvailability.replace('_', ' ')}
-                      </span>
-                    </div>
-
-                    <div className="pt-1 flex items-center justify-between gap-2 border-t border-[#1B4332]/10">
-                      <button
-                        type="button"
-                        onClick={() => onStartAssessment(farm.id)}
-                        className="text-xs font-semibold text-[#1B4332] hover:underline inline-flex items-center gap-1 cursor-pointer py-1"
-                      >
-                        <ClipboardPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>New assessment</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onOpenFarms}
-                        className="text-xs text-[#48534B] hover:text-[#1C241E] cursor-pointer py-1"
-                      >
-                        Edit plot
-                      </button>
-                    </div>
-                  </Card>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* Recent Recommendations Section */}
-          <section
-            aria-labelledby="recent-recs-heading"
-            className="lg:col-span-7 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h2
-                id="recent-recs-heading"
-                className="font-display text-xl font-semibold text-[#1C241E]"
-              >
-                Recent recommendations ({bundles.length})
-              </h2>
-              {bundles.length > 0 && (
-                <Button variant="ghost" size="sm" onClick={onOpenHistory}>
-                  <History className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>View all history</span>
-                </Button>
-              )}
-            </div>
-
-            {recentBundles.length === 0 ? (
-              <Card padding="md" className="space-y-3">
-                <div className="flex items-center gap-2 text-[#1B4332] font-medium text-sm">
-                  <MapPin className="h-4 w-4" aria-hidden="true" />
-                  <span>Ready for your first assessment</span>
-                </div>
-                <p className="text-sm text-[#48534B] leading-relaxed">
-                  Your farms are set up. Enter a recent soil test or field observations to generate a ranked crop comparison.
-                </p>
-                <Button size="sm" onClick={() => onStartAssessment(farms[0]?.id)}>
-                  Start soil assessment
-                </Button>
-              </Card>
-            ) : (
-              <div className="space-y-3">
-                {recentBundles.map(({ assessment, recommendation }) => {
-                  const top = recommendation.rankedCrops[0];
-                  return (
-                    <Card key={assessment.id} padding="sm" className="space-y-2.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="font-semibold text-[#1C241E]">
-                              {recommendation.farmName}
-                            </h3>
-                            <span className="font-mono-tabular text-xs text-[#646F67]">
-                              · {assessment.testDate}
-                            </span>
-                          </div>
-                          <p className="text-xs text-[#646F67]">
-                            {recommendation.dataQualitySummary.measuredCount} measured ·{' '}
-                            {recommendation.dataQualitySummary.estimatedCount} estimated ·{' '}
-                            {recommendation.dataQualitySummary.unknownCount} unknown
-                          </p>
-                        </div>
-
-                        {top ? (
-                          <SuitabilityTag tier={top.suitabilityTier} />
-                        ) : (
-                          <span className="text-xs font-medium text-[#854D0E] bg-[#FEF5E6] border border-[#EED299] px-2.5 py-1 rounded-lg whitespace-nowrap">
-                            More data needed
-                          </span>
-                        )}
-                      </div>
-
-                      <p className="text-sm text-[#48534B] leading-relaxed">
-                        {top
-                          ? `Top ranked: ${top.cropName} (score ${top.suitabilityScore}/100) — ${recommendation.summary}`
-                          : recommendation.summary}
-                      </p>
-
-                      <div className="pt-1 border-t border-[#1B4332]/10 flex items-center justify-between">
-                        <button
-                          type="button"
-                          onClick={() => onOpenResult(assessment.id)}
-                          className="text-xs font-semibold text-[#1B4332] hover:underline inline-flex items-center gap-1 cursor-pointer py-1"
-                        >
-                          <span>Open recommendation report</span>
-                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </Card>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </div>
-      )}
+      ) : null}
     </div>
   );
 }

@@ -388,6 +388,11 @@ export default function App() {
             farms={farms}
             bundles={bundles}
             hasDraftAssessment={Boolean(draft)}
+            mode={mode}
+            onSaveProfile={handleSaveProfile}
+            onResetDemoData={handleResetDemo}
+            onClearDemoData={handleClearDemo}
+            onSignOut={() => void handleSignOut()}
             onStartAssessment={(farmId) => {
               setPreselectedFarmId(farmId);
               setRoute('assess');
@@ -458,21 +463,7 @@ export default function App() {
           />
         )}
 
-        {route === 'settings' && (
-          <SettingsHelpPage
-            mode={mode}
-            profile={profile}
-            farms={farms}
-            bundles={bundles}
-            onSaveProfile={handleSaveProfile}
-            onBackupLocalToSupabase={handleBackupLocalToSupabase}
-            onRefreshFromSupabase={handleRefreshFromSupabase}
-            onSwitchToSupabaseAuth={() => setRoute('auth')}
-            onResetDemoData={handleResetDemo}
-            onClearDemoData={handleClearDemo}
-            onSignOut={() => void handleSignOut()}
-          />
-        )}
+        {route === 'settings' && <SettingsHelpPage />}
       </AppShell>
     </>
   );

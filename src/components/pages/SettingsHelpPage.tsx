@@ -1,119 +1,34 @@
-import React, { useMemo, useState } from 'react';
+import React from 'react';
 import {
   BookOpen,
-  Check,
-  Cloud,
-  CloudUpload,
-  Copy,
-  Database,
-  Download,
-  LogOut,
-  RefreshCw,
+  HelpCircle,
+  Mail,
   Shield,
   Sprout,
+  Workflow,
 } from 'lucide-react';
 import {
-  buildWorkspaceBackupJson,
-  getLocalDemoBackupCounts,
-  type WorkspaceMode,
-} from '../../lib/dataService';
-import type {
-  AreaUnit,
-  FarmProfile,
-  NutrientUnit,
-  SavedAssessmentBundle,
-  UserProfile,
-} from '../../lib/types';
-import { profileUpdateSchema } from '../../lib/validation';
-import {
-  Button,
   Card,
-  FormField,
-  InlineAlert,
   PageHeader,
-  inputBaseClasses,
 } from '../ui/Primitives';
 
-interface SettingsHelpPageProps {
-  mode: WorkspaceMode;
-  profile: UserProfile;
-  farms: FarmProfile[];
-  bundles: SavedAssessmentBundle[];
-  onSaveProfile: (updates: Partial<UserProfile>) => Promise<void>;
-  onBackupLocalToSupabase: () => Promise<{
-    backedUpFarms: number;
-    backedUpAssessments: number;
-    skippedExisting: number;
-  }>;
-  onRefreshFromSupabase: () => Promise<void>;
-  onSwitchToSupabaseAuth: () => void;
-  onResetDemoData: () => void;
-  onClearDemoData: () => void;
-  onSignOut: () => void;
-}
-
-const SUPABASE_SCHEMA_SQL = `-- Run this in your Supabase SQL Editor:
--- https://supabase.com/dashboard/project/yhvtpandqrcozididsjl/sql/new
-
--- 1. Farm plots table
-create table if not exists public.farms (
-  id text primary key,
-  user_id uuid references auth.users(id) on delete cascade not null,
-  name text not null,
-  country_region text not null,
-  administrative_area text default '',
-  location_text text default '',
-  latitude numeric,
-  longitude numeric,
-  elevation_meters numeric,
-  area_value numeric,
-  area_unit text default 'acres',
-  soil_texture text default 'unknown',
-  water_availability text default 'unknown',
-  typical_season text default 'unknown',
-  previous_crop text default '',
-  notes text default '',
-  created_at timestamptz default now(),
-  updated_at timestamptz default now()
-);
-
--- 2. Soil assessments & recommendations table
-create table if not exists public.assessments (
-  id text primary key,
-  user_id uuid references auth.users(id) on delete cascade not null,
-  farm_id text not null,
-  farm_name text not null,
-  farm_region text not null,
-  bundle_data jsonb not null,
-  created_at timestamptz default now()
-);
-
--- 3. Enable Row Level Security (RLS)
-alter table public.farms enable row level security;
-alter table public.assessments enable row level security;
-
--- 4. RLS policies: Users can only see and manage their own farms & assessments
-create policy "Users can view own farms" on public.farms
-  for select using (auth.uid() = user_id);
-
-create policy "Users can insert own farms" on public.farms
-  for insert with check (auth.uid() = user_id);
-
-create policy "Users can update own farms" on public.farms
-  for update using (auth.uid() = user_id);
-
-create policy "Users can delete own farms" on public.farms
-  for delete using (auth.uid() = user_id);
-
-create policy "Users can view own assessments" on public.assessments
-  for select using (auth.uid() = user_id);
-
-create policy "Users can insert own assessments" on public.assessments
-  for insert with check (auth.uid() = user_id);
-
-create policy "Users can delete own assessments" on public.assessments
-  for delete using (auth.uid() = user_id);
-`;
+const HOW_TO_STEPS = [
+  {
+    step: '01',
+    title: 'Create a Farm Plot',
+    body: 'Add your farm location, region, and total area. You can pin coordinates or enter regional details manually.',
+  },
+  {
+    step: '02',
+    title: 'Run a Soil Assessment',
+    body: 'Input your lab test results (pH, Nitrogen, Phosphorus, Potassium) or select an estimate to evaluate crop suitability.',
+  },
+  {
+    step: '03',
+    title: 'Review Recommendations',
+    body: 'Get instant climate-matched crop options, soil amendment advice, and professional agronomic guidance.',
+  },
+];
 
 const SOIL_HELP_TOPICS = [
   {
@@ -122,389 +37,84 @@ const SOIL_HELP_TOPICS = [
   },
   {
     title: 'Nitrogen (N)',
-    body: 'Supports vegetative leaf and stem growth. Because nitrogen moves easily with rain and irrigation, soil test levels change quickly across seasons. Legumes such as chickpea, soybean, and cowpea can fix much of their own nitrogen.',
+    body: 'Supports vegetative leaf and stem growth. Because nitrogen moves easily with rain and irrigation, soil test levels change quickly across seasons.',
   },
   {
     title: 'Phosphorus (P)',
-    body: 'Essential for early root growth, flowering, and pod/grain set. Laboratories extract P using different methods (such as Olsen P for alkaline soils or Bray/Mehlich for acidic soils), so always review units and methods with a local advisor.',
+    body: 'Essential for early root growth, flowering, and pod/grain set. Review extraction methods with your local agronomist.',
   },
   {
     title: 'Potassium (K)',
-    body: 'Strengthens plant stems, drought tolerance, and grain/tuber quality. Returning crop residues to the field helps retain potassium naturally.',
+    body: 'Strengthens plant stems, drought tolerance, and grain/tuber quality. Returning crop residues helps retain natural potassium.',
   },
   {
     title: 'Units: kg/ha vs ppm vs lb/acre',
-    body: 'Never mix units silently. As an approximate rule of thumb for a 15 cm topsoil depth: 1 ppm (mg/kg) ≈ 2.24 kg/ha, and 1 lb/acre ≈ 1.12 kg/ha.',
+    body: 'Standard topsoil depth conversion: 1 ppm (mg/kg) ≈ 2.24 kg/ha, and 1 lb/acre ≈ 1.12 kg/ha.',
   },
   {
-    title: 'Lab report vs. test kit vs. estimate',
-    body: 'Laboratory reports provide the most reliable basis for soil decisions. Field kits give helpful directional readings, while estimates carry higher uncertainty.',
+    title: 'Lab Report vs. Estimate',
+    body: 'Certified laboratory reports provide the most reliable basis for soil decisions and fertilizer planning.',
   },
 ];
 
-export function SettingsHelpPage({
-  mode,
-  profile,
-  farms,
-  bundles,
-  onSaveProfile,
-  onBackupLocalToSupabase,
-  onRefreshFromSupabase,
-  onSwitchToSupabaseAuth,
-  onResetDemoData,
-  onClearDemoData,
-  onSignOut,
-}: SettingsHelpPageProps) {
-  const [fullName, setFullName] = useState(profile.fullName);
-  const [preferredAreaUnit, setPreferredAreaUnit] = useState<AreaUnit>(
-    profile.preferredAreaUnit,
-  );
-  const [preferredNutrientUnit, setPreferredNutrientUnit] = useState<NutrientUnit>(
-    profile.preferredNutrientUnit,
-  );
-  const [defaultRegion, setDefaultRegion] = useState(profile.defaultRegion);
-  const [saving, setSaving] = useState(false);
-  const [backingUp, setBackingUp] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [copiedSql, setCopiedSql] = useState(false);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
-  const [backupMsg, setBackupMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const localCounts = useMemo(() => getLocalDemoBackupCounts(), [farms.length, bundles.length]);
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavedMsg(null);
-    setErrorMsg(null);
-
-    const parsed = profileUpdateSchema.safeParse({
-      fullName,
-      preferredAreaUnit,
-      preferredNutrientUnit,
-      defaultRegion,
-    });
-    if (!parsed.success) {
-      setErrorMsg(parsed.error.issues[0]?.message || 'Please check your settings.');
-      return;
-    }
-
-    setSaving(true);
-    try {
-      await onSaveProfile(parsed.data);
-      setSavedMsg(
-        mode === 'demo'
-          ? 'Demo preferences updated in this browser.'
-          : 'Account preferences saved to your Supabase workspace.',
-      );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save preferences.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleBackupLocal = async () => {
-    setBackupMsg(null);
-    setErrorMsg(null);
-    setBackingUp(true);
-    try {
-      const result = await onBackupLocalToSupabase();
-      if (result.backedUpFarms === 0 && result.backedUpAssessments === 0) {
-        setBackupMsg('All local browser farms and assessments are already backed up in your account.');
-      } else {
-        setBackupMsg(
-          `Backed up ${result.backedUpFarms} farm plot(s) and ${result.backedUpAssessments} assessment(s) to your Supabase account.`,
-        );
-      }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Unable to back up local records to Supabase.',
-      );
-    } finally {
-      setBackingUp(false);
-    }
-  };
-
-  const handleRefreshCloud = async () => {
-    setBackupMsg(null);
-    setErrorMsg(null);
-    setRefreshing(true);
-    try {
-      await onRefreshFromSupabase();
-      setBackupMsg('Workspace synced with Supabase.');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to refresh from Supabase.');
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
-  const handleCopySql = async () => {
-    try {
-      await navigator.clipboard.writeText(SUPABASE_SCHEMA_SQL);
-      setCopiedSql(true);
-      setTimeout(() => setCopiedSql(false), 2500);
-    } catch {
-      // Fallback
-    }
-  };
-
-  const handleDownloadBackup = () => {
-    const jsonText = buildWorkspaceBackupJson(profile, farms, bundles, mode);
-    const blob = new Blob([jsonText], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `soilwise-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
+export function SettingsHelpPage() {
   return (
     <div className="space-y-8 max-w-4xl">
       <PageHeader
-        kicker="Account & guidance"
-        title="Settings, Supabase database &amp; soil guide"
-        description="Adjust your preferred units, manage your Supabase database backup, and read plain-language definitions of soil measurements."
+        kicker="Help &amp; guidance"
+        title="Help, Support &amp; Soil Guide"
       />
 
-      {/* Account & Preferences */}
-      <Card padding="lg" className="space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#DED8CB]">
+      {/* Support & Contact Section */}
+      <Card padding="lg" className="space-y-4">
+        <div className="flex items-center gap-2.5 text-[#1B4332]">
+          <HelpCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <h2 className="font-display text-xl font-semibold text-[#1C241E]">
+            Customer support &amp; assistance
+          </h2>
+        </div>
+        <div className="flex items-center gap-3 bg-[#F5F2EA] border border-[#DED8CB] rounded-xl p-4">
+          <Mail className="h-5 w-5 text-[#1B4332] shrink-0" aria-hidden="true" />
           <div>
-            <h2 className="font-display text-xl font-semibold text-[#1C241E]">
-              Profile &amp; default units
-            </h2>
-            <p className="text-xs text-[#646F67]">
-              {mode === 'demo'
-                ? 'Local Demo Mode — settings are saved only in this browser.'
-                : `Signed in to Supabase (${profile.email || 'authenticated user'})`}
-            </p>
-          </div>
-          <Button variant="secondary" size="sm" onClick={onSignOut}>
-            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{mode === 'demo' ? 'Exit demo mode' : 'Sign out'}</span>
-          </Button>
-        </div>
-
-        {savedMsg && <InlineAlert tone="success">{savedMsg}</InlineAlert>}
-        {errorMsg && <InlineAlert tone="error">{errorMsg}</InlineAlert>}
-
-        <form onSubmit={handleSave} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField id="pref-name" label="Display name" required>
-              <input
-                id="pref-name"
-                type="text"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                className={inputBaseClasses}
-              />
-            </FormField>
-
-            <FormField
-              id="pref-region"
-              label="Default country or region"
-              helper="Pre-fills new farm profiles."
+            <p className="text-xs font-medium text-[#646F67]">Support Email</p>
+            <a
+              href="mailto:soilwisesupport@gmail.com"
+              className="text-sm font-semibold text-[#1B4332] hover:underline"
             >
-              <input
-                id="pref-region"
-                type="text"
-                value={defaultRegion}
-                onChange={(e) => setDefaultRegion(e.target.value)}
-                className={inputBaseClasses}
-                placeholder="e.g. Karnataka, India"
-              />
-            </FormField>
-
-            <FormField id="pref-area-unit" label="Default field area unit">
-              <select
-                id="pref-area-unit"
-                value={preferredAreaUnit}
-                onChange={(e) =>
-                  setPreferredAreaUnit(e.target.value as AreaUnit)
-                }
-                className={inputBaseClasses}
-              >
-                <option value="acres">Acres</option>
-                <option value="hectares">Hectares</option>
-              </select>
-            </FormField>
-
-            <FormField id="pref-nutrient-unit" label="Default soil nutrient unit">
-              <select
-                id="pref-nutrient-unit"
-                value={preferredNutrientUnit}
-                onChange={(e) =>
-                  setPreferredNutrientUnit(e.target.value as NutrientUnit)
-                }
-                className={inputBaseClasses}
-              >
-                <option value="kg/ha">kg/ha</option>
-                <option value="ppm">ppm (mg/kg)</option>
-                <option value="lb/acre">lb/acre</option>
-              </select>
-            </FormField>
-          </div>
-
-          <div className="pt-2 flex justify-end">
-            <Button type="submit" loading={saving}>
-              Save preferences
-            </Button>
-          </div>
-        </form>
-
-        {mode === 'demo' && (
-          <div className="pt-4 border-t border-[#DED8CB] flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-[#48534B]">
-              Demo workspace controls: restore sample plots or clear data to view empty states.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  onResetDemoData();
-                  setSavedMsg('Sample demo farms and assessments restored.');
-                }}
-              >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Restore sample data</span>
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  onClearDemoData();
-                  setSavedMsg('Demo workspace cleared.');
-                }}
-                className="text-[#991B1B] hover:bg-[#FCECEB]"
-              >
-                Clear demo workspace
-              </Button>
-            </div>
-          </div>
-        )}
-      </Card>
-
-      {/* Supabase Cloud Database & Backup */}
-      <Card padding="lg" className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#DED8CB]">
-          <div className="flex items-center gap-2.5">
-            <Cloud className="h-5 w-5 text-[#1B4332] shrink-0" aria-hidden="true" />
-            <div>
-              <h2 className="font-display text-xl font-semibold text-[#1C241E]">
-                Supabase database &amp; account
-              </h2>
-              <p className="text-xs text-[#646F67]">
-                Project:{' '}
-                <span className="font-mono font-medium text-[#1B4332]">
-                  yhvtpandqrcozididsjl
-                </span>{' '}
-                &bull;{' '}
-                {mode === 'supabase'
-                  ? `${farms.length} farm plot(s) and ${bundles.length} soil assessment(s) stored in your Supabase account.`
-                  : 'Currently in Local Demo Mode — sign in with your Gmail to save your farms in your Supabase account.'}
-              </p>
-            </div>
+              soilwisesupport@gmail.com
+            </a>
           </div>
         </div>
+      </Card>
 
-        {backupMsg && <InlineAlert tone="success">{backupMsg}</InlineAlert>}
-
-        <div className="flex flex-wrap items-center gap-3">
-          {mode === 'supabase' ? (
-            <>
-              {(localCounts.farmsCount > 0 || localCounts.bundlesCount > 0) && (
-                <Button
-                  type="button"
-                  size="sm"
-                  loading={backingUp}
-                  onClick={() => void handleBackupLocal()}
-                >
-                  <CloudUpload className="h-4 w-4" aria-hidden="true" />
-                  <span>
-                    Back up {localCounts.farmsCount} local plot(s) to Supabase
-                  </span>
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                loading={refreshing}
-                onClick={() => void handleRefreshCloud()}
-              >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Sync with Supabase</span>
-              </Button>
-            </>
-          ) : (
-            <Button type="button" size="sm" onClick={onSwitchToSupabaseAuth}>
-              <CloudUpload className="h-4 w-4" aria-hidden="true" />
-              <span>Sign in with Gmail for Supabase backup</span>
-            </Button>
-          )}
-
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={handleDownloadBackup}
+      {/* How to Use the Application */}
+      <section aria-labelledby="how-to-heading" className="space-y-4">
+        <div className="flex items-center gap-2 text-[#1B4332]">
+          <Workflow className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <h2
+            id="how-to-heading"
+            className="font-display text-xl font-semibold text-[#1C241E]"
           >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Download JSON backup</span>
-          </Button>
+            How to use Soilwise
+          </h2>
         </div>
-      </Card>
 
-      {/* Supabase SQL Table Schema Helper */}
-      <Card padding="lg" className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#DED8CB]">
-          <div className="flex items-center gap-2 text-[#1B4332]">
-            <Database className="h-5 w-5 shrink-0" aria-hidden="true" />
-            <div>
-              <h2 className="font-display text-xl font-semibold text-[#1C241E]">
-                Supabase SQL Editor Schema
-              </h2>
-              <p className="text-xs text-[#646F67]">
-                Copy and run this in your Supabase SQL Editor to create PostgreSQL tables with Row-Level Security.
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {HOW_TO_STEPS.map((item) => (
+            <Card key={item.step} padding="md" className="space-y-2 relative overflow-hidden">
+              <span className="absolute top-3 right-3 font-mono text-2xl font-bold text-[#1B4332]/10">
+                {item.step}
+              </span>
+              <h3 className="font-semibold text-sm text-[#1C241E]">
+                {item.title}
+              </h3>
+              <p className="text-xs text-[#48534B] leading-relaxed">
+                {item.body}
               </p>
-            </div>
-          </div>
-          <Button
-            type="button"
-            variant={copiedSql ? 'primary' : 'secondary'}
-            size="sm"
-            onClick={() => void handleCopySql()}
-          >
-            {copiedSql ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                <span>SQL Copied!</span>
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Copy SQL for Supabase</span>
-              </>
-            )}
-          </Button>
+            </Card>
+          ))}
         </div>
-
-        <div className="relative">
-          <pre className="bg-[#1C241E] text-[#D8E2DC] p-4 rounded-xl text-xs font-mono overflow-x-auto max-h-56 leading-relaxed">
-            {SUPABASE_SCHEMA_SQL}
-          </pre>
-        </div>
-
-        <p className="text-xs text-[#646F67] leading-relaxed">
-          <strong>Note:</strong> Soilwise already saves and isolates every farmer&apos;s records securely by their unique Supabase user ID. Running this SQL script in your Supabase project dashboard activates persistent server-side PostgreSQL tables with Row-Level Security (RLS) enforcement.
-        </p>
-      </Card>
+      </section>
 
       {/* Soil Parameters & Units Glossary */}
       <section aria-labelledby="soil-guide-heading" className="space-y-4">
@@ -532,7 +142,7 @@ export function SettingsHelpPage({
         </div>
       </section>
 
-      {/* Privacy & Disclaimer */}
+      {/* Privacy & Limitations */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <Card padding="md" className="space-y-2.5">
           <div className="flex items-center gap-2 text-[#1B4332]">
@@ -542,7 +152,7 @@ export function SettingsHelpPage({
             </h2>
           </div>
           <p className="text-xs text-[#48534B] leading-relaxed">
-            Soilwise collects only the plot and soil information needed to evaluate crop suitability. Precise GPS coordinates are never required. When signed in via Supabase Authentication, strict user-level isolation ensures each farmer can read, edit, and delete only their own verified records.
+            Soilwise collects only plot and soil information required for crop evaluation. Strict user-level isolation ensures each account can read, edit, and delete only their own verified records.
           </p>
         </Card>
 
@@ -550,11 +160,11 @@ export function SettingsHelpPage({
           <div className="flex items-center gap-2 text-[#1B4332]">
             <Sprout className="h-4 w-4 shrink-0" aria-hidden="true" />
             <h2 className="font-display text-lg font-semibold text-[#1C241E]">
-              Limitations &amp; local resources
+              Limitations &amp; agronomist advice
             </h2>
           </div>
           <p className="text-xs text-[#48534B] leading-relaxed">
-            The built-in crop catalog uses illustrative agronomic ranges for planning and education. Before purchasing seed or fertilizer, consult your regional agricultural university extension bulletin, certified soil testing laboratory, or district agronomy officer.
+            Built-in crop catalogs provide planning estimates. Always consult your regional agricultural extension office or certified testing lab before applying major amendments.
           </p>
         </Card>
       </section>
