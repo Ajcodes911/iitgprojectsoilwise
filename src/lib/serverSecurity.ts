@@ -182,5 +182,8 @@ export function isSameOriginHeaders(
     ? headers['x-requested-with'][0]
     : headers['x-requested-with'];
 
-  return secFetchSite === 'same-origin' && xRequestedWith === 'Soilwise';
+  return (
+    xRequestedWith === 'Soilwise' &&
+    (!secFetchSite || secFetchSite === 'same-origin' || secFetchSite === 'none')
+  );
 }

@@ -100,6 +100,22 @@ test('isSameOriginHeaders allows same-origin requests and blocks cross-origin re
     false,
   );
 
+  assert.equal(
+    isSameOriginHeaders({
+      host: 'app.soilwise.example',
+      'x-requested-with': 'Soilwise',
+    }),
+    true,
+  );
+  assert.equal(
+    isSameOriginHeaders({
+      host: 'app.soilwise.example',
+      'sec-fetch-site': 'cross-site',
+      'x-requested-with': 'Soilwise',
+    }),
+    false,
+  );
+
   const prevAppUrl = process.env.APP_URL;
   process.env.APP_URL = 'https://soilwise.example.com';
   try {

@@ -37,10 +37,11 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-// Keep private server Maps key strictly isolated on the server; only VITE_GOOGLE_MAPS_API_KEY is browser-scoped
+// Read Maps API key from either browser-scoped or server env var; served strictly behind session/same-origin guard
 const SERVER_MAPS_API_KEY =
   process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '';
-const BROWSER_MAPS_API_KEY = process.env.VITE_GOOGLE_MAPS_API_KEY || '';
+const BROWSER_MAPS_API_KEY =
+  process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
 const GMP_SOLUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
 const SESSION_TOKEN_SECRET = resolveSessionSecret();
 
@@ -633,7 +634,7 @@ async function createServer() {
     });
   });
 
-  // Browser-scoped Maps key distribution (strictly VITE_GOOGLE_MAPS_API_KEY only; never exposes server key)
+  // Maps key distribution behind session authorization + same-origin check (supports any browser at runtime)
   app.get('/api/config/maps-key', requireProtectedApiAccess, (_req: Request, res: Response) => {
     res.json({
       mapsApiKey: BROWSER_MAPS_API_KEY,
