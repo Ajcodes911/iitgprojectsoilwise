@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { inferProduceType } from '../../lib/cropCatalog';
 import { formatSourceLabel } from '../../lib/recommendationEngine';
+import { toSafeHttpUrl } from '../../lib/validation';
 import type {
   ProduceFocus,
   ProfitabilityTier,
@@ -776,6 +777,7 @@ function CropResultCard({
   isCompared: boolean;
   onToggleCompare: () => void;
 }) {
+  const safeSourceUrl = toSafeHttpUrl(crop.sourceUrl);
   return (
     <Card
       padding="md"
@@ -806,9 +808,9 @@ function CropResultCard({
                 {crop.category} · {crop.sourceName}
                 {crop.isIllustrative ? ' (Illustrative profile)' : ''}
               </span>
-              {crop.sourceUrl && (
+              {safeSourceUrl && (
                 <a
-                  href={crop.sourceUrl}
+                  href={safeSourceUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-[#1B4332] font-medium hover:underline"

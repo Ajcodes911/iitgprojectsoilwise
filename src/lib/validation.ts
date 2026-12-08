@@ -86,6 +86,43 @@ export function sanitizePlainText(input: string, maxLength = 1000): string {
 }
 
 /**
+ * Validates external URLs and permits only safe http(s) URLs without embedded credentials.
+ * Blocks javascript:, data:, vbscript:, and file: schemes.
+ */
+export function toSafeHttpUrl(rawUrl?: string | null): string | undefined {
+  if (!rawUrl || typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 500) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return undefined;
+    }
+    if (parsed.username || parsed.password) {
+      return undefined;
+    }
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Masks an email address for UI display so personal details are not exposed on screen.
+ */
+export function maskEmail(email?: string | null): string {
+  if (!email) return '';
+  const trimmed = email.trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0) return '';
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1);
+  if (!domain) return '';
+  const prefix = local.slice(0, Math.min(2, local.length));
+  return `${prefix}***@${domain}`;
+}
+
+/**
  * Converts nutrient readings to an approximate kg/ha equivalent for transparent
  * cross-unit comparison.
  * Assumptions:
@@ -264,7 +301,14 @@ export const cropCatalogEntrySchema = z.object({
   typicalDurationDays: z.string().trim().min(2).max(120),
   isIllustrative: z.boolean().default(false),
   sourceName: z.string().trim().min(2).max(160),
-  sourceUrl: z.string().trim().max(500).optional(),
+  sourceUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((val) => val === '' || Boolean(toSafeHttpUrl(val)), {
+      message: 'Source URL must use http:// or https:// without embedded credentials.',
+    })
+    .optional(),
   fetchedFromGoogle: z.boolean().optional(),
   sourceNotes: z.string().trim().max(400),
   guidanceNotes: z.string().trim().max(500),

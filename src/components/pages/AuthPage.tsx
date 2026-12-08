@@ -10,6 +10,7 @@ import {
   User,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
+import { maskEmail } from '../../lib/validation';
 import { SoilwiseMark } from '../ui/BotanicalArtwork';
 import { Button, Card, InlineAlert } from '../ui/Primitives';
 
@@ -55,14 +56,14 @@ export function AuthPage({
       if (error) {
         if (error.message.toLowerCase().includes('email not confirmed')) {
           setErrorMsg(
-            'Your email is not yet confirmed. Please check your inbox for the Supabase confirmation link, or use the Magic Link option below.',
+            'Your email is not yet confirmed. Please check your inbox for the verification link, or use the Magic Link option below.',
           );
         } else if (error.message.toLowerCase().includes('invalid login credentials')) {
           setErrorMsg(
-            'Invalid credentials. If you haven’t created an account yet, switch to the "Create Account" tab above.',
+            'Invalid email or password. Please verify your credentials or try Magic Link sign-in.',
           );
         } else {
-          setErrorMsg(error.message);
+          setErrorMsg('Unable to sign in with those credentials. Please try again.');
         }
         return;
       }
@@ -95,8 +96,8 @@ export function AuthPage({
       setErrorMsg('Please enter your email/Gmail address.');
       return;
     }
-    if (password.length < 6) {
-      setErrorMsg('Password must be at least 6 characters.');
+    if (password.length < 8) {
+      setErrorMsg('Password must be at least 8 characters for account security.');
       return;
     }
 
@@ -113,26 +114,24 @@ export function AuthPage({
       });
 
       if (error) {
-        setErrorMsg(error.message);
+        setErrorMsg('Could not create account with these details. Please verify your email or try signing in.');
         return;
       }
 
       if (data?.session && data.user) {
-        // Logged in immediately (email confirmation disabled in Supabase)
         onAuthSuccess({
           uid: data.user.id,
           email: data.user.email || cleanEmail,
           displayName: fullName.trim() || cleanEmail.split('@')[0] || 'Farmer',
         });
       } else if (data?.user) {
-        // Email confirmation is enabled in Supabase
         setSuccessMsg(
-          `Account created for ${cleanEmail}! Supabase sent a verification link to your inbox. Check your Gmail/email to verify, then sign in with your password.`,
+          `Account created for ${maskEmail(cleanEmail) || 'your email'}! Please check your inbox for a verification link, then sign in.`,
         );
         setTab('signin');
       }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to sign up. Please try again.');
+    } catch {
+      setErrorMsg('Unable to create your account right now. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -159,15 +158,15 @@ export function AuthPage({
       });
 
       if (error) {
-        setErrorMsg(error.message);
+        setErrorMsg('Unable to send magic sign-in link right now. Please wait a moment and try again.');
         return;
       }
 
       setSuccessMsg(
-        `Magic sign-in link sent to ${cleanEmail}! Check your inbox (or spam) and click the link to log in instantly.`,
+        `Magic sign-in link sent to ${maskEmail(cleanEmail) || 'your email'}! Check your inbox (or spam) and click the link to sign in.`,
       );
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to send magic link.');
+    } catch {
+      setErrorMsg('Unable to send magic link right now.');
     } finally {
       setLoading(false);
     }
@@ -208,7 +207,7 @@ export function AuthPage({
           <div className="bg-[#F5F2EA] border border-[#DED8CB] rounded-xl p-3.5 space-y-1.5 text-xs text-[#3D4A40]">
             <div className="flex items-center gap-2 font-medium text-[#1B4332]">
               <Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Supabase Cloud Database &amp; Authentication</span>
+              <span>Cloud Sync &amp; Account Storage</span>
             </div>
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 shrink-0 text-[#4A7C59]" aria-hidden="true" />
@@ -329,7 +328,7 @@ export function AuthPage({
               </div>
 
               <Button type="submit" className="w-full" size="lg" loading={loading}>
-                Sign In to Supabase Account
+                Sign In to Private Account
               </Button>
             </form>
           )}
@@ -389,7 +388,7 @@ export function AuthPage({
                   htmlFor="signup-password"
                   className="block text-xs font-medium text-[#1C241E]"
                 >
-                  Password (min 6 characters)
+                  Password (min 8 characters)
                 </label>
                 <div className="relative">
                   <KeyRound
@@ -400,10 +399,10 @@ export function AuthPage({
                     id="signup-password"
                     type="password"
                     required
-                    minLength={6}
+                    minLength={8}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Create a password"
+                    placeholder="At least 8 characters"
                     className="w-full bg-white border border-[#DED8CB] rounded-xl pl-9 pr-3 py-2 text-sm text-[#1C241E] focus:outline-none focus:border-[#1B4332]"
                   />
                 </div>

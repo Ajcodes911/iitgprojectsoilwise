@@ -9,6 +9,7 @@ import {
   type MapMouseEvent,
 } from '@vis.gl/react-google-maps';
 import { Compass, Crosshair, Loader2, MapPin, Search } from 'lucide-react';
+import { secureApiFetch } from '../../lib/apiClient';
 import type { GeoClimateContext, WaterAvailability } from '../../lib/types';
 import { Button, InlineAlert } from '../ui/Primitives';
 
@@ -69,18 +70,31 @@ export const FarmLocationPicker: React.FC<FarmLocationPickerProps> = ({
   const [mapsApiKey, setMapsApiKey] = useState<string>(
     import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '',
   );
+  const [loadingMapsKey, setLoadingMapsKey] = useState<boolean>(
+    () => !import.meta.env.VITE_GOOGLE_MAPS_API_KEY,
+  );
 
   useEffect(() => {
+    let active = true;
     if (!mapsApiKey) {
-      fetch('/api/config/maps-key')
-        .then((res) => res.json())
+      setLoadingMapsKey(true);
+      secureApiFetch('/api/config/maps-key')
+        .then((res) => (res.ok ? res.json() : {}))
         .then((data: { mapsApiKey?: string }) => {
-          if (data?.mapsApiKey) {
+          if (active && data?.mapsApiKey) {
             setMapsApiKey(data.mapsApiKey);
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (active) setLoadingMapsKey(false);
+        });
+    } else {
+      setLoadingMapsKey(false);
     }
+    return () => {
+      active = false;
+    };
   }, [mapsApiKey]);
   const [queryInput, setQueryInput] = useState('');
   const [resolving, setResolving] = useState(false);
@@ -138,7 +152,7 @@ export const FarmLocationPicker: React.FC<FarmLocationPickerProps> = ({
     setResolving(true);
     setError(null);
     try {
-      const resp = await fetch('/api/geo/resolve-location', {
+      const resp = await secureApiFetch('/api/geo/resolve-location', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -325,9 +339,16 @@ export const FarmLocationPicker: React.FC<FarmLocationPickerProps> = ({
               <MapLoadingMonitor />
             </APIProvider>
           </div>
+        ) : loadingMapsKey ? (
+          <div className={compact ? 'w-full h-[250px] flex items-center justify-center' : 'w-full h-[310px] flex items-center justify-center'}>
+            <div className="flex items-center gap-2 text-sm text-[#4A4E48]">
+              <Loader2 size={16} className="animate-spin text-[#1B4332]" />
+              <span>Loading interactive map...</span>
+            </div>
+          </div>
         ) : (
           <div className="p-6 text-center text-sm text-[#4A4E48]">
-            Interactive map preview is unavailable without a browser Maps key, but pasting a Google Maps link or coordinates above still resolves elevation, biome, and climate.
+            Interactive map preview is currently unavailable here. You can still paste a Google Maps link, coordinates, or place name above to resolve elevation, biome, and climate.
           </div>
         )}
 

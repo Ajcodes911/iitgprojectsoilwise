@@ -69,36 +69,126 @@ function saveDemoState(state: WorkspaceState): void {
   }
 }
 
-function loadUserState(userId: string, emailHint?: string, fullNameHint?: string): WorkspaceState {
+const WORKSPACE_ENC_PREFIX = 'swenc1:';
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+function fromBase64(b64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(b64);
+  const out = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+async function deriveWorkspaceKey(userId: string): Promise<CryptoKey | null> {
+  if (typeof window === 'undefined' || !window.crypto?.subtle) {
+    return null;
+  }
+  const encoder = new TextEncoder();
+  const origin = window.location?.origin || 'soilwise-local';
+  const baseMaterial = await window.crypto.subtle.importKey(
+    'raw',
+    encoder.encode(`${userId}::${origin}::soilwise-workspace-v1`),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveKey'],
+  );
+  return window.crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: encoder.encode(`soilwise-salt-${userId}`),
+      iterations: 60000,
+      hash: 'SHA-256',
+    },
+    baseMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+async function encryptWorkspacePayload(userId: string, jsonText: string): Promise<string> {
+  const key = await deriveWorkspaceKey(userId);
+  if (!key) return jsonText;
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(jsonText);
+  const encrypted = await window.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    encoded,
+  );
+  return `${WORKSPACE_ENC_PREFIX}${toBase64(iv)}:${toBase64(new Uint8Array(encrypted))}`;
+}
+
+async function decryptWorkspacePayload(userId: string, stored: string): Promise<string | null> {
+  if (!stored.startsWith(WORKSPACE_ENC_PREFIX)) {
+    return stored;
+  }
+  const key = await deriveWorkspaceKey(userId);
+  if (!key) return null;
+  const parts = stored.slice(WORKSPACE_ENC_PREFIX.length).split(':');
+  if (parts.length !== 2) return null;
+  const iv = fromBase64(parts[0]!);
+  const cipherBytes = fromBase64(parts[1]!);
+  const decrypted = await window.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    cipherBytes,
+  );
+  return new TextDecoder().decode(decrypted);
+}
+
+async function loadUserState(
+  userId: string,
+  emailHint?: string,
+  fullNameHint?: string,
+): Promise<WorkspaceState> {
+  const cleanEmail = sanitizePlainText(emailHint || '', 200);
+  const fallbackName = sanitizePlainText(
+    fullNameHint || (cleanEmail ? cleanEmail.split('@')[0] : '') || 'Farmer',
+    100,
+  );
+  const defaultState: WorkspaceState = {
+    profile: {
+      id: userId,
+      email: cleanEmail,
+      fullName: fallbackName || 'Farmer',
+      preferredAreaUnit: 'acres',
+      preferredNutrientUnit: 'kg/ha',
+      defaultRegion: '',
+    },
+    farms: [],
+    bundles: [],
+  };
+
   try {
     const key = getUserStorageKey(userId);
     const raw = window.localStorage.getItem(key);
     if (!raw) {
-      const email = sanitizePlainText(emailHint || '', 200);
-      const name = sanitizePlainText(
-        fullNameHint || (email ? email.split('@')[0] : '') || 'Farmer',
-        100,
-      );
-      const initial: WorkspaceState = {
-        profile: {
-          id: userId,
-          email,
-          fullName: name || 'Farmer',
-          preferredAreaUnit: 'acres',
-          preferredNutrientUnit: 'kg/ha',
-          defaultRegion: '',
-        },
-        farms: [],
-        bundles: [],
-      };
-      window.localStorage.setItem(key, JSON.stringify(initial));
-      return initial;
+      await saveUserState(userId, defaultState);
+      return defaultState;
     }
-    const parsed = JSON.parse(raw) as WorkspaceState;
-    return {
+
+    const wasUnencrypted = !raw.startsWith(WORKSPACE_ENC_PREFIX);
+    const jsonText = await decryptWorkspacePayload(userId, raw);
+    if (!jsonText) {
+      return defaultState;
+    }
+
+    const parsed = JSON.parse(jsonText) as WorkspaceState;
+    const loadedState: WorkspaceState = {
       profile: {
         id: userId,
-        email: emailHint || parsed.profile?.email || '',
+        // Email stays strictly in active auth session memory, never persisted in localStorage
+        email: cleanEmail,
         fullName: fullNameHint || parsed.profile?.fullName || 'Farmer',
         preferredAreaUnit: parsed.profile?.preferredAreaUnit || 'acres',
         preferredNutrientUnit: parsed.profile?.preferredNutrientUnit || 'kg/ha',
@@ -107,26 +197,31 @@ function loadUserState(userId: string, emailHint?: string, fullNameHint?: string
       farms: Array.isArray(parsed.farms) ? parsed.farms : [],
       bundles: Array.isArray(parsed.bundles) ? parsed.bundles : [],
     };
+
+    if (wasUnencrypted) {
+      await saveUserState(userId, loadedState);
+    }
+
+    return loadedState;
   } catch {
-    return {
-      profile: {
-        id: userId,
-        email: emailHint || '',
-        fullName: fullNameHint || 'Farmer',
-        preferredAreaUnit: 'acres',
-        preferredNutrientUnit: 'kg/ha',
-        defaultRegion: '',
-      },
-      farms: [],
-      bundles: [],
-    };
+    return defaultState;
   }
 }
 
-function saveUserState(userId: string, state: WorkspaceState): void {
+async function saveUserState(userId: string, state: WorkspaceState): Promise<void> {
   try {
     const key = getUserStorageKey(userId);
-    window.localStorage.setItem(key, JSON.stringify(state));
+    // Strip PII email before sealing into browser storage
+    const sanitizedForStorage: WorkspaceState = {
+      ...state,
+      profile: {
+        ...state.profile,
+        email: '',
+      },
+    };
+    const serialized = JSON.stringify(sanitizedForStorage);
+    const sealed = await encryptWorkspacePayload(userId, serialized);
+    window.localStorage.setItem(key, sealed);
   } catch {
     // Ignore storage quota errors
   }
@@ -160,9 +255,9 @@ async function trySyncFarmToSupabase(farm: FarmProfile): Promise<void> {
   }
 }
 
-async function tryDeleteFarmFromSupabase(farmId: string): Promise<void> {
+async function tryDeleteFarmFromSupabase(farmId: string, userId: string): Promise<void> {
   try {
-    await supabase.from('farms').delete().eq('id', farmId);
+    await supabase.from('farms').delete().eq('id', farmId).eq('user_id', userId);
   } catch {
     // Graceful fallback
   }
@@ -184,9 +279,16 @@ async function trySyncAssessmentToSupabase(bundle: SavedAssessmentBundle): Promi
   }
 }
 
-async function tryDeleteAssessmentFromSupabase(assessmentId: string): Promise<void> {
+async function tryDeleteAssessmentFromSupabase(
+  assessmentId: string,
+  userId: string,
+): Promise<void> {
   try {
-    await supabase.from('assessments').delete().eq('id', assessmentId);
+    await supabase
+      .from('assessments')
+      .delete()
+      .eq('id', assessmentId)
+      .eq('user_id', userId);
   } catch {
     // Graceful fallback
   }
@@ -258,9 +360,9 @@ export async function fetchWorkspaceData(
     };
   }
 
-  const state = loadUserState(userId, emailHint, fullNameHint);
+  const state = await loadUserState(userId, emailHint, fullNameHint);
 
-  // Background check for remote Supabase tables (if table exists)
+  // Background check for remote cloud tables (if table exists)
   try {
     const { data: remoteFarms, error: farmErr } = await supabase
       .from('farms')
@@ -296,7 +398,7 @@ export async function fetchWorkspaceData(
         }
       }
       state.farms = mergedFarms;
-      saveUserState(userId, state);
+      await saveUserState(userId, state);
     }
   } catch {
     // Table not created yet or network offline — safe local fallback
@@ -356,7 +458,7 @@ export async function saveFarmProfile(
     return created;
   }
 
-  const state = loadUserState(userId);
+  const state = await loadUserState(userId);
   const normalizedFields = {
     name: sanitizePlainText(parsed.name, 120),
     countryRegion: sanitizePlainText(parsed.countryRegion, 120),
@@ -384,7 +486,7 @@ export async function saveFarmProfile(
         updatedAt: now,
       };
       state.farms[idx] = updated;
-      saveUserState(userId, state);
+      await saveUserState(userId, state);
       void trySyncFarmToSupabase(updated);
       return updated;
     }
@@ -399,7 +501,7 @@ export async function saveFarmProfile(
     updatedAt: now,
   };
   state.farms = [created, ...state.farms];
-  saveUserState(userId, state);
+  await saveUserState(userId, state);
   void trySyncFarmToSupabase(created);
   return created;
 }
@@ -417,11 +519,11 @@ export async function deleteFarmProfile(
     return;
   }
 
-  const state = loadUserState(userId);
+  const state = await loadUserState(userId);
   state.farms = state.farms.filter((f) => f.id !== farmId);
   state.bundles = state.bundles.filter((b) => b.assessment.farmId !== farmId);
-  saveUserState(userId, state);
-  void tryDeleteFarmFromSupabase(farmId);
+  await saveUserState(userId, state);
+  void tryDeleteFarmFromSupabase(farmId, userId);
 }
 
 export async function runAndSaveAssessment(
@@ -497,9 +599,9 @@ export async function runAndSaveAssessment(
     return bundle;
   }
 
-  const state = loadUserState(userId);
+  const state = await loadUserState(userId);
   state.bundles = [bundle, ...state.bundles];
-  saveUserState(userId, state);
+  await saveUserState(userId, state);
   void trySyncAssessmentToSupabase(bundle);
   return bundle;
 }
@@ -516,10 +618,10 @@ export async function deleteAssessmentBundle(
     return;
   }
 
-  const state = loadUserState(userId);
+  const state = await loadUserState(userId);
   state.bundles = state.bundles.filter((b) => b.assessment.id !== assessmentId);
-  saveUserState(userId, state);
-  void tryDeleteAssessmentFromSupabase(assessmentId);
+  await saveUserState(userId, state);
+  void tryDeleteAssessmentFromSupabase(assessmentId, userId);
 }
 
 export async function saveUserProfile(
@@ -534,14 +636,14 @@ export async function saveUserProfile(
     return state.profile;
   }
 
-  const state = loadUserState(userId);
+  const state = await loadUserState(userId);
   state.profile = {
     ...state.profile,
     ...updates,
     fullName: sanitizePlainText(updates.fullName ?? state.profile.fullName ?? 'Farmer', 100),
     defaultRegion: sanitizePlainText(updates.defaultRegion ?? state.profile.defaultRegion ?? '', 120),
   };
-  saveUserState(userId, state);
+  await saveUserState(userId, state);
   return state.profile;
 }
 
@@ -555,7 +657,7 @@ export async function backupLocalWorkspaceToSupabase(
   skippedExisting: number;
 }> {
   const localState = loadDemoState();
-  const userState = loadUserState(userId, emailHint, fullNameHint);
+  const userState = await loadUserState(userId, emailHint, fullNameHint);
 
   const existingFarmIds = new Set(userState.farms.map((f) => f.id));
   const existingAssessIds = new Set(userState.bundles.map((b) => b.assessment.id));
@@ -591,7 +693,7 @@ export async function backupLocalWorkspaceToSupabase(
     void trySyncAssessmentToSupabase(syncedBundle);
   }
 
-  saveUserState(userId, userState);
+  await saveUserState(userId, userState);
   return { backedUpFarms, backedUpAssessments, skippedExisting };
 }
 
@@ -606,7 +708,7 @@ export function buildWorkspaceBackupJson(
     {
       schemaVersion: 1,
       exportedAt: new Date().toISOString(),
-      source: mode === 'supabase' ? 'supabase-storage' : 'local-demo-browser',
+      source: mode === 'supabase' ? 'cloud-account-storage' : 'local-demo-browser',
       profile: {
         fullName: profile.fullName,
         preferredAreaUnit: profile.preferredAreaUnit,

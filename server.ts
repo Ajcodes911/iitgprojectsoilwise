@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import dns from 'dns/promises';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -14,10 +15,19 @@ import {
 } from './src/lib/geoAnalysis';
 import { generateRecommendation } from './src/lib/recommendationEngine';
 import {
+  extractBearerToken,
+  isPrivateOrReservedIp,
+  isSameOriginHeaders,
+  resolveSessionSecret,
+  signSessionToken,
+  verifySessionToken,
+} from './src/lib/serverSecurity';
+import {
   cropCatalogEntrySchema,
   farmProfileSchema,
   sanitizePlainText,
   soilAssessmentSchema,
+  toSafeHttpUrl,
 } from './src/lib/validation';
 import type { CropCatalogEntry, FarmProfile, GeoClimateContext, SoilAssessmentInput } from './src/lib/types';
 
@@ -27,9 +37,12 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-const GOOGLE_MAPS_API_KEY =
+// Keep private server Maps key strictly isolated on the server; only VITE_GOOGLE_MAPS_API_KEY is browser-scoped
+const SERVER_MAPS_API_KEY =
   process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '';
+const BROWSER_MAPS_API_KEY = process.env.VITE_GOOGLE_MAPS_API_KEY || '';
 const GMP_SOLUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
+const SESSION_TOKEN_SECRET = resolveSessionSecret();
 
 class MapsQuotaError extends Error {
   constructor(message: string) {
@@ -67,6 +80,18 @@ const resolveLocationRequestSchema = z
     { message: 'Provide either a Google Maps link / place query or latitude & longitude.' },
   );
 
+async function assertPublicHostname(hostname: string): Promise<void> {
+  const records = await dns.lookup(hostname, { all: true });
+  if (!records || records.length === 0) {
+    throw new Error('Could not resolve location link host.');
+  }
+  for (const rec of records) {
+    if (isPrivateOrReservedIp(rec.address)) {
+      throw new Error('Redirect target resolved to a restricted network address.');
+    }
+  }
+}
+
 async function expandShortGoogleMapsUrl(
   initialUrl: string,
 ): Promise<{ latitude?: number; longitude?: number; placeQuery?: string }> {
@@ -76,6 +101,7 @@ async function expandShortGoogleMapsUrl(
     if (!allowed) {
       throw new Error('Redirect target left approved Google Maps domains.');
     }
+    await assertPublicHostname(allowed.hostname);
     const resp = await fetch(allowed.toString(), {
       method: 'GET',
       redirect: 'manual',
@@ -168,7 +194,7 @@ async function forwardGeocodeOrPlaceSearch(query: string): Promise<{
     }
   }
 
-  if (!GOOGLE_MAPS_API_KEY) {
+  if (!SERVER_MAPS_API_KEY) {
     // Smart heuristic fallback for common regions when no API key is present
     const qLower = query.toLowerCase();
     let lat = 20.5937;
@@ -200,7 +226,7 @@ async function forwardGeocodeOrPlaceSearch(query: string): Promise<{
     method: 'GET',
     headers: {
       'Content-Type': 'application/json',
-      'X-Goog-Api-Key': GOOGLE_MAPS_API_KEY,
+      'X-Goog-Api-Key': SERVER_MAPS_API_KEY,
       'X-Goog-FieldMask':
         'results.placeId,results.location,results.formattedAddress,results.addressComponents',
       'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID,
@@ -241,7 +267,7 @@ async function forwardGeocodeOrPlaceSearch(query: string): Promise<{
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Goog-Api-Key': GOOGLE_MAPS_API_KEY,
+      'X-Goog-Api-Key': SERVER_MAPS_API_KEY,
       'X-Goog-FieldMask':
         'places.id,places.displayName,places.formattedAddress,places.location,places.addressComponents',
       'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID,
@@ -295,7 +321,7 @@ async function reverseGeocodeCoords(
   administrativeArea: string;
   placeId?: string;
 }> {
-  if (!GOOGLE_MAPS_API_KEY) {
+  if (!SERVER_MAPS_API_KEY) {
     return {
       formattedAddress: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
       country: '',
@@ -312,7 +338,7 @@ async function reverseGeocodeCoords(
     method: 'GET',
     headers: {
       'Content-Type': 'application/json',
-      'X-Goog-Api-Key': GOOGLE_MAPS_API_KEY,
+      'X-Goog-Api-Key': SERVER_MAPS_API_KEY,
       'X-Goog-FieldMask':
         'results.placeId,results.formattedAddress,results.addressComponents',
       'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID,
@@ -350,11 +376,11 @@ async function reverseGeocodeCoords(
 }
 
 async function fetchElevationMeters(lat: number, lng: number): Promise<number | null> {
-  if (GOOGLE_MAPS_API_KEY) {
+  if (SERVER_MAPS_API_KEY) {
     try {
       const url = new URL('https://maps.googleapis.com/maps/api/elevation/json');
       url.searchParams.set('locations', `${lat},${lng}`);
-      url.searchParams.set('key', GOOGLE_MAPS_API_KEY);
+      url.searchParams.set('key', SERVER_MAPS_API_KEY);
       url.searchParams.set('solution_id', GMP_SOLUTION_ID);
 
       const resp = await fetch(url.toString(), {
@@ -501,58 +527,120 @@ async function fetch12MonthClimateMetrics(
   }
 }
 
-// Simple sliding-window rate limiter per IP for /api/* routes
+// Bounded sliding-window rate limiter per IP + route scope for /api/* routes
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_REQUESTS = 90;
+const MAX_RATE_BUCKET_KEYS = 5000;
 
-function apiRateLimiter(req: Request, res: Response, next: NextFunction): void {
-  const clientIp =
+function getClientIp(req: Request): string {
+  return (
     (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
     req.socket.remoteAddress ||
-    'unknown';
-  const now = Date.now();
-  const bucket = rateBuckets.get(clientIp);
-  if (!bucket || now > bucket.resetAt) {
-    rateBuckets.set(clientIp, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    'unknown'
+  );
+}
+
+function createScopedRateLimiter(scope: string, maxRequests: number) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    if (rateBuckets.size >= MAX_RATE_BUCKET_KEYS) {
+      for (const [k, b] of rateBuckets.entries()) {
+        if (now > b.resetAt) rateBuckets.delete(k);
+      }
+      if (rateBuckets.size >= MAX_RATE_BUCKET_KEYS) {
+        rateBuckets.clear();
+      }
+    }
+
+    const bucketKey = `${scope}:${getClientIp(req)}`;
+    const bucket = rateBuckets.get(bucketKey);
+    if (!bucket || now > bucket.resetAt) {
+      rateBuckets.set(bucketKey, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+      next();
+      return;
+    }
+    if (bucket.count >= maxRequests) {
+      res.status(429).json({
+        error: 'Too many requests. Please wait a moment before trying again.',
+      });
+      return;
+    }
+    bucket.count += 1;
     next();
+  };
+}
+
+const apiRateLimiter = createScopedRateLimiter('global', 90);
+const geoRateLimiter = createScopedRateLimiter('geo', 30);
+const fetchGoogleRateLimiter = createScopedRateLimiter('fetch_google', 12);
+const translateRateLimiter = createScopedRateLimiter('translate', 45);
+
+function requireProtectedApiAccess(req: Request, res: Response, next: NextFunction): void {
+  if (!isSameOriginHeaders(req.headers)) {
+    res.status(403).json({ error: 'Cross-origin API access is not permitted.' });
     return;
   }
-  if (bucket.count >= RATE_LIMIT_MAX_REQUESTS) {
-    res.status(429).json({
-      error: 'Too many requests. Please wait a moment before trying again.',
-    });
+  const token = extractBearerToken(req.headers.authorization);
+  if (!token || !verifySessionToken(token, SESSION_TOKEN_SECRET)) {
+    res.status(401).json({ error: 'Valid session authorization is required.' });
     return;
   }
-  bucket.count += 1;
   next();
 }
 
 async function createServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', true);
 
+  // Baseline HTTP security headers (iframe-compatible)
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=(self), payment=(), usb=()',
+    );
+    next();
+  });
+
   app.use(express.json({ limit: '250kb' }));
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (req.path !== '/fonts.css' && req.path !== '/catalog') {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.setHeader('Pragma', 'no-cache');
+    }
+    next();
+  });
   app.use('/api', apiRateLimiter);
 
-  // Health & config status (exposes zero secrets)
+  // Ephemeral in-memory session token issuer for same-origin SPA requests
+  app.get('/api/auth/session-token', (req: Request, res: Response) => {
+    if (!isSameOriginHeaders(req.headers)) {
+      res.status(403).json({ error: 'Cross-origin token requests are not permitted.' });
+      return;
+    }
+    const ttlSeconds = 900;
+    const token = signSessionToken(SESSION_TOKEN_SECRET, ttlSeconds);
+    res.json({ token, expiresInSeconds: ttlSeconds });
+  });
+
+  // Minimal health endpoint (exposes zero secrets or backend metadata)
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
-      supabaseConfigured: true,
-      mapsConfigured: Boolean(GOOGLE_MAPS_API_KEY),
-      demoModeEnabled: process.env.VITE_ENABLE_DEMO_MODE !== 'false',
     });
   });
 
-  // Client Maps key distribution (public browser key for @vis.gl/react-google-maps)
-  app.get('/api/config/maps-key', (_req: Request, res: Response) => {
+  // Browser-scoped Maps key distribution (strictly VITE_GOOGLE_MAPS_API_KEY only; never exposes server key)
+  app.get('/api/config/maps-key', requireProtectedApiAccess, (_req: Request, res: Response) => {
     res.json({
-      mapsApiKey: GOOGLE_MAPS_API_KEY,
+      mapsApiKey: BROWSER_MAPS_API_KEY,
     });
   });
 
-  // Google Fonts stylesheet proxy (provides same-origin CORS-immune fallback)
+  // Google Fonts stylesheet proxy (same-origin only)
   app.get('/api/fonts.css', async (req: Request, res: Response) => {
     try {
       const fontsUrl =
@@ -571,7 +659,6 @@ async function createServer() {
       const css = await upstream.text();
       res.setHeader('Content-Type', 'text/css; charset=utf-8');
       res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
-      res.setHeader('Access-Control-Allow-Origin', '*');
       res.send(css);
     } catch {
       res.status(500).type('text/css').send('/* Font proxy error */');
@@ -579,7 +666,7 @@ async function createServer() {
   });
 
   // Resolve Google Maps URL / coordinates / place query -> Elevation + Climate + Biome
-  app.post('/api/geo/resolve-location', async (req: Request, res: Response) => {
+  app.post('/api/geo/resolve-location', requireProtectedApiAccess, geoRateLimiter, async (req: Request, res: Response) => {
     try {
       const parsed = resolveLocationRequestSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -688,14 +775,15 @@ async function createServer() {
     } catch (err) {
       if (err instanceof MapsQuotaError) {
         res.status(429).json({
-          error: err.message,
+          error: 'Location lookup quota reached. Please try entering coordinates directly.',
           quotaExceeded: true,
         });
         return;
       }
-      const message =
-        err instanceof Error ? err.message : 'Unable to resolve location details right now.';
-      res.status(422).json({ error: message });
+      console.error('Error in /api/geo/resolve-location');
+      res.status(422).json({
+        error: 'Unable to resolve location details from that input. Try pasting full coordinates or clicking on the map.',
+      });
     }
   });
 
@@ -720,7 +808,7 @@ async function createServer() {
   });
 
   // Live Google Search grounded agronomic fetch for any vegetable, fruit, or crop
-  app.post('/api/crops/fetch-google', async (req: Request, res: Response) => {
+  app.post('/api/crops/fetch-google', requireProtectedApiAccess, fetchGoogleRateLimiter, async (req: Request, res: Response) => {
     try {
       const parsed = fetchGoogleCropSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -733,9 +821,7 @@ async function createServer() {
       const geminiApiKey = process.env.GEMINI_API_KEY;
       if (!geminiApiKey) {
         res.status(503).json({
-          error:
-            'Google live produce search requires GEMINI_API_KEY on the server. The synced produce database remains active.',
-          missingKey: true,
+          error: 'Live produce search is currently unavailable. The built-in produce catalog remains active.',
         });
         return;
       }
@@ -849,14 +935,13 @@ Return ONLY a single valid JSON object (no prose outside JSON) matching these ex
             : 'Google Search Agronomic Grounding',
           120,
         ),
-        sourceUrl: primarySource?.uri ? sanitizePlainText(primarySource.uri, 500) : undefined,
+        sourceUrl: toSafeHttpUrl(primarySource?.uri),
       };
 
       const validatedEntry = cropCatalogEntrySchema.safeParse(hydratedCandidate);
       if (!validatedEntry.success) {
         res.status(422).json({
-          error: `Could not normalize Google Search data for "${cleanQuery}". Please try a more specific common crop, vegetable, or fruit name.`,
-          issues: validatedEntry.error.issues.slice(0, 3),
+          error: `Could not normalize produce data for "${cleanQuery}". Please try a more specific common crop, vegetable, or fruit name.`,
         });
         return;
       }
@@ -865,7 +950,7 @@ Return ONLY a single valid JSON object (no prose outside JSON) matching these ex
         entry: validatedEntry.data,
         sources: webChunks.slice(0, 5).map((w) => ({
           title: w.title || 'Google Search source',
-          uri: w.uri || '',
+          uri: toSafeHttpUrl(w.uri) || '',
         })),
       });
     } catch (err) {
@@ -874,21 +959,21 @@ Return ONLY a single valid JSON object (no prose outside JSON) matching these ex
         detail.includes('429') ||
         detail.includes('RESOURCE_EXHAUSTED') ||
         detail.includes('quota');
-      console.error('Error in /api/crops/fetch-google:', detail.slice(0, 240));
+      console.error('Error in /api/crops/fetch-google:', detail.slice(0, 120));
       if (isRateLimit) {
         res.status(429).json({
-          error: 'Google Search grounding is temporarily rate-limited. Please retry in a few seconds.',
+          error: 'Search service is temporarily busy. Please retry in a few seconds.',
         });
         return;
       }
       res.status(502).json({
-        error: `Unable to fetch produce details from Google right now: ${detail.slice(0, 140)}`,
+        error: 'Unable to fetch produce details right now. Please try again shortly.',
       });
     }
   });
 
   // Server-validated soil assessment & recommendation computation endpoint
-  app.post('/api/recommend', async (req: Request, res: Response) => {
+  app.post('/api/recommend', requireProtectedApiAccess, async (req: Request, res: Response) => {
     try {
       const body = req.body as {
         farm?: unknown;
@@ -1014,13 +1099,13 @@ Return ONLY a single valid JSON object (no prose outside JSON) matching these ex
     serverTranslationCache.set(key, translation);
   }
 
-  // Server-side website translation endpoint using Gemini (never exposes API key to client)
-  app.post('/api/translate', async (req: Request, res: Response) => {
+  // Server-side website translation endpoint (never exposes API keys to client)
+  app.post('/api/translate', requireProtectedApiAccess, translateRateLimiter, async (req: Request, res: Response) => {
     try {
       const parsed = translateRequestSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
-          error: parsed.error.issues[0]?.message || 'Invalid translation request.',
+          error: 'Invalid translation request.',
         });
         return;
       }
@@ -1028,8 +1113,7 @@ Return ONLY a single valid JSON object (no prose outside JSON) matching these ex
       const geminiApiKey = process.env.GEMINI_API_KEY;
       if (!geminiApiKey) {
         res.status(503).json({
-          error: 'Full-site AI translation requires GEMINI_API_KEY on the server. Built-in phrasebook remains active.',
-          missingKey: true,
+          error: 'Live translation is temporarily unavailable. Built-in phrasebook remains active.',
         });
         return;
       }

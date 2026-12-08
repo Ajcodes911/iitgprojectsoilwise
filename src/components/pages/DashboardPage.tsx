@@ -15,7 +15,7 @@ import type {
   UserProfile,
 } from '../../lib/types';
 import type { WorkspaceMode } from '../../lib/dataService';
-import { profileUpdateSchema } from '../../lib/validation';
+import { maskEmail, profileUpdateSchema } from '../../lib/validation';
 import {
   Button,
   Card,
@@ -169,7 +169,7 @@ export function DashboardPage({
             <p className="text-xs text-[#646F67]">
               {mode === 'demo'
                 ? 'Local Demo Mode — settings saved in this browser.'
-                : `Signed in (${profile.email || 'authenticated user'})`}
+                : `Signed in (${maskEmail(profile.email) || 'authenticated user'})`}
             </p>
           </div>
           <Button variant="secondary" size="sm" onClick={onSignOut}>

@@ -342,7 +342,7 @@ export function LandingPage({
                   </h3>
                 </div>
                 <p className="text-sm text-[#3D4A40] leading-relaxed">
-                  When signed in with your Gmail or email, your farm profiles and soil assessments are backed up in your Supabase account under strict user-isolated privacy. You can also explore everything immediately in clearly marked Local Demo Mode.
+                  When signed in with your Gmail or email, your farm profiles and soil assessments are backed up in your private cloud account under strict user-isolated privacy. You can also explore everything immediately in clearly marked Local Demo Mode.
                 </p>
               </div>
             </div>

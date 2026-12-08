@@ -37,6 +37,8 @@ export function isAllowedGoogleMapsUrl(rawUrl: string): URL | null {
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (parsed.port !== '') return null;
     const host = parsed.hostname.toLowerCase();
     if (!ALLOWED_MAPS_HOSTS.has(host)) return null;
     if (host === 'goo.gl' && !parsed.pathname.startsWith('/maps')) return null;

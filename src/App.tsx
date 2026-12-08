@@ -21,8 +21,10 @@ import {
   saveUserProfile,
   type WorkspaceMode,
 } from './lib/dataService';
+import { clearInMemoryApiToken } from './lib/apiClient';
 import { DEMO_USER } from './lib/demoSeed';
 import { supabase } from './lib/supabase';
+import { maskEmail } from './lib/validation';
 import type {
   FarmProfile,
   SavedAssessmentBundle,
@@ -195,6 +197,8 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    clearInMemoryApiToken();
+    handleClearDraft();
     if (mode === 'supabase') {
       await supabase.auth.signOut();
     }
@@ -370,7 +374,7 @@ export default function App() {
           window.scrollTo({ top: 0 });
         }}
         mode={mode}
-        userName={profile.fullName || userEmail}
+        userName={profile.fullName || maskEmail(userEmail) || 'Farmer Account'}
         onSignOut={() => void handleSignOut()}
         onSwitchToRealAuth={() => setRoute('auth')}
       >

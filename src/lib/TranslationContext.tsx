@@ -13,6 +13,7 @@ import {
   type SupportedLanguage,
 } from './languages';
 import { isTranslatableText, lookupStaticTranslation } from './staticTranslations';
+import { secureApiFetch } from './apiClient';
 
 const LANG_STORAGE_KEY = 'soilwise_lang_v1';
 const CACHE_STORAGE_KEY = 'soilwise_i18n_cache_v1';
@@ -327,7 +328,7 @@ export function TranslationProvider({ children }: { children: React.ReactNode })
         chunks.map(async (chunk) => {
           if (activeLangRef.current !== targetLang) return;
           try {
-            const resp = await fetch('/api/translate', {
+            const resp = await secureApiFetch('/api/translate', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({

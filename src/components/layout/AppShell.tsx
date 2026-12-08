@@ -142,7 +142,7 @@ export function AppShell({
                 {userName || 'Farmer Account'}
               </p>
               <p className="text-xs text-[#5A665E]">
-                {mode === 'demo' ? 'Local demo workspace' : 'Backed up in Supabase'}
+                {mode === 'demo' ? 'Local demo workspace' : 'Backed up in Cloud Account'}
               </p>
             </div>
             <button
@@ -245,7 +245,7 @@ export function AppShell({
         {mode === 'demo' && (
           <div className="no-print bg-[#FEF5E6] border-b border-[#EED299] px-4 sm:px-8 py-2 text-xs text-[#6B3D08] flex flex-wrap items-center justify-between gap-2">
             <span>
-              <strong>Demo Mode active:</strong> Exploring with sample data stored locally in your browser (sign in with Gmail or email to back up to Supabase).
+              <strong>Demo Mode active:</strong> Exploring with sample data stored locally in your browser (sign in with Gmail or email to back up privately).
             </span>
             {onSwitchToRealAuth && (
               <button
@@ -253,7 +253,7 @@ export function AppShell({
                 onClick={onSwitchToRealAuth}
                 className="font-semibold underline hover:text-[#1C241E] cursor-pointer whitespace-nowrap"
               >
-                Sign in with Gmail / Supabase
+                Sign in with Gmail / Email
               </button>
             )}
           </div>
