@@ -45,12 +45,11 @@ Soilwise helps farmers record farm plots and soil test readings, explore ranked 
 | `VITE_ENABLE_DEMO_MODE` | Local Demo Mode | Defaults to `"true"` |
 | `APP_URL` | Self-referential URLs | Defaults to `http://localhost:3000` |
 
-## Firebase Database & Backup
-
-- Firebase project configuration is stored in `firebase-applet-config.json`.
-- Cloud Firestore stores user preferences (`/users/{userId}`), farm plots (`/users/{userId}/farms/{farmId}`), and soil assessments (`/users/{userId}/assessments/{assessmentId}`).
-- Security rules in `firestore.rules` enforce verified Google account ownership (`request.auth.uid == userId && request.auth.token.email_verified == true`), strict field schemas, and server-side timestamps (`request.time`).
-- In **Settings**, signed-in users can back up any locally created browser plots into Firebase Cloud Firestore or download a portable `.json` backup.
+##  Database & Backup
+- Supabase Authentication handles signed-in user accounts.
+- Supabase Postgres is used to store farm profiles in the `farms` table and saved soil assessments in the `assessments` table.
+- The Supabase client is initialized in `src/lib/supabase.ts`. Farm and assessment changes are synced to Supabase when available, while browser-local storage provides a fallback.
+- In **Settings**, signed-in users can back up locally created browser plots to Supabase or download a portable `.json` backup.
 
 ## Demo Mode Behavior
 
